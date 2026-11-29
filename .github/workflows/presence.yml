@@ -1,0 +1,37 @@
+name: presence
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  track:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: record dc status
+        run: |
+          ID=1101824431485104258
+          S=$(curl -s "https://api.lanyard.rest/v1/users/$ID" | jq -r '.data.discord_status // empty')
+          [ -z "$S" ] && exit 0
+          if [ "$S" = "offline" ]; then NEW=offline; else NEW=online; fi
+          OLD=$(jq -r '.state // empty' status.json 2>/dev/null || true)
+          if [ "$NEW" != "$OLD" ]; then
+            echo "{\"state\":\"$NEW\",\"since\":$(date +%s%3N)}" > status.json
+            git config user.name  "presence-bot"
+            git config user.email "presence-bot@users.noreply.github.com"
+            git add status.json
+            git commit -m "presence: $NEW"
+            git push
+          fi
+
+      - name: Keep schedule alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/presence.yml/enable" || true
