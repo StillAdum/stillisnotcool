@@ -1,0 +1,37 @@
+{
+  "name": "Still",
+  "handle": "",
+  "bio": "hi man supp",
+  "aboutTitle": "about me",
+  "about": "yoo sup im still and uh i made this cuz i was bored and thought this was cool \n\nI make projects ig check them out in github \n\nand also check out my socials and rate this from 1-10 (dms) \n\n ok bro byee",
+  "avatar": "assets/avatar.png",
+  "background": {
+    "mode": "static",
+    "image": "assets/background.jpg",
+    "video": "",
+    "loop": true,
+    "muted": true
+  },
+  "accent": "#e8923a",
+  "socials": [
+    { "name": "Instagram", "url": "https://www.instagram.com/stilladum_/", "icon": "instagram", "iconUrl": "" },
+    { "name": "Discord (stilladum_)", "url": "https://discord.com/users/1101824431485104258", "icon": "discord", "iconUrl": "" },
+    { "name": "GitHub", "url": "https://github.com/StillAdum", "icon": "github", "iconUrl": "" },
+    { "name": "Roblox", "url": "https://www.roblox.com/users/2422633940/profile", "icon": "roblox", "iconUrl": "" },
+    { "name": "Spotify", "url": "https://open.spotify.com/user/31a3dcie7oxfuypms4jnxmgynzxm", "icon": "spotify", "iconUrl": "" },
+    { "name": "Mail", "url": "mailto:stilladum@gmail.com", "icon": "mail", "iconUrl": "" }
+  ],
+  "music": {
+    "show": true,
+    "autoplay": true,
+    "autoplayHint": true,
+    "link": "https://open.spotify.com/track/3Czs477PP19E2zuBlzGMIe",
+    "audio": "",
+    "loop": false,
+    "volume": 1,
+    "title": "Life Force - Virtuoso Version",
+    "artist": "RJ Pasin, Marcin",
+    "cover": ""
+  },
+  "discord": { "show": true, "id": "1101824431485104258" }
+}
