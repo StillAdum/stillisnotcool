@@ -23,7 +23,7 @@
   ],
   "music": {
     "show": true,
-    "autoplay": true,
+    "autoplay": false,
     "autoplayHint": true,
     "link": "https://open.spotify.com/track/3Czs477PP19E2zuBlzGMIe",
     "audio": "",
