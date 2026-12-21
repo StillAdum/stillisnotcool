@@ -733,7 +733,7 @@ function initDiscord(){
   const COLORS = { online: '#23a55a', idle: '#f0b232', dnd: '#f23f43', offline: '#80848e' };
   const LABELS = { 0: 'Playing', 1: 'Streaming', 3: 'Watching', 5: 'Competing in' };
   const STATE_TEXT = { online: 'Online', idle: 'Idle', dnd: 'Do not disturb', offline: 'Offline' };
-  let presence = null, cur = null;
+  let presence = null, cur = null, seen = null, seenAt = 0;
 
   function ago(ms){
     const m = Math.floor(ms / 60000);
@@ -884,8 +884,12 @@ function initDiscord(){
           return;
         }
         card.style.display = 'block';
+        const now = Date.now(), st = j.data.discord_status;
+        // "since" is only known if this page saw the change to offline
+        if (st !== 'offline' || now - seenAt > 90000) presence = null;
+        else if (seen && seen !== 'offline') presence = { state: 'offline', since: now };
+        seen = st; seenAt = now;
         render(j.data);
-        fetch('status.json?t=' + Date.now()).then(r => r.ok ? r.json() : null).then(p => { presence = p; renderState(); }).catch(() => {});
       }).catch(err => { console.warn('Lanyard request failed', err); });
   }
   load();
@@ -912,6 +916,113 @@ fetch('config.json')
     cfg = deepMerge(DEFAULTS, {});
     return boot();
   });
+</script>
+
+<!-- Still add-on: volume control and restyle -->
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  body{font-family:'Instrument Sans','Helvetica Neue',Arial,sans-serif;}
+  .topline{display:none;}
+  .bg,.bgvid{filter:blur(2px) brightness(.85);}
+  .card{background:rgba(10,10,12,.16);border:1px solid rgba(255,255,255,.12);border-radius:14px;box-shadow:none;
+    -webkit-backdrop-filter:blur(12px) saturate(1.15);backdrop-filter:blur(12px) saturate(1.15);
+    text-shadow:0 1px 8px rgba(0,0,0,.65);}
+  .home-grid{gap:12px;max-width:820px;}
+  .home-right{gap:12px;}
+  .home-grid > .content.card{align-items:flex-start;text-align:left;justify-content:flex-end;max-width:360px;}
+  .info,.fade.info{align-items:flex-start;}
+  .avatar{width:88px;height:88px;border-radius:50%;}
+  .divider{display:none;}
+  .info{margin-top:22px;}
+  .info .name{font-size:2rem;letter-spacing:-.02em;}
+  .info .bio{font-weight:400;line-height:1.6;}
+  .dhead{text-transform:none;letter-spacing:0;font-size:.82rem;font-weight:500;}
+  .dactlabel{text-transform:none;letter-spacing:0;font-size:.78rem;font-weight:500;}
+  .dstatus,.dsmall{border-width:2px;}
+  .pcover,.dbig{border-radius:8px;}
+  .linkrow{background:rgba(10,10,12,.18);border-radius:10px;}
+  .linkrow:hover{background:rgba(255,255,255,.14);color:var(--fg);transform:none;}
+  .pagebar{gap:22px;}
+  .pagebar button,.pagebar button.active{background:none;border:0;border-radius:0;padding:6px 2px;color:var(--muted);
+    -webkit-backdrop-filter:none;backdrop-filter:none;text-shadow:0 1px 6px #000;border-bottom:2px solid transparent;}
+  .pagebar button.active{color:var(--fg);border-bottom-color:var(--accent);}
+  #vizBottom{height:90px;opacity:.6;}
+
+  .vol{position:fixed;z-index:5;left:14px;top:calc(14px + env(safe-area-inset-top,0px));display:flex;align-items:center;gap:10px;
+    padding:4px;border-radius:999px;background:rgba(10,10,12,.22);border:1px solid rgba(255,255,255,.12);
+    -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);}
+  .vol button{width:34px;height:34px;border:0;background:none;color:var(--fg);cursor:pointer;display:grid;place-items:center;}
+  .vol svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
+  .vol input{width:0;opacity:0;accent-color:var(--fg);transition:width .2s,opacity .2s,margin .2s;}
+  .vol:hover input,.vol:focus-within input{width:96px;opacity:1;margin-right:10px;}
+  .vol .x{display:none;} .vol.muted .x{display:block;} .vol.muted .w{display:none;}
+  @media (hover:none){.vol input{width:96px;opacity:1;margin-right:10px;}}
+  .vol.noslider input{display:none;}
+  @media (max-width:640px){.page{padding-top:68px;} .info .name{font-size:1.6rem;}}
+</style>
+
+<div class="vol" id="vol">
+  <button type="button" id="volBtn" aria-label="Mute music">
+    <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="w" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="x" d="m16.500 9.500 5 5m0-5-5 5"/></svg>
+  </button>
+  <input type="range" id="volRange" min="0" max="1" step="0.01" aria-label="Volume">
+</div>
+
+<script>
+(() => {
+  /* ---- volume and mute ---- */
+  const box = document.getElementById('vol'), btn = document.getElementById('volBtn'), range = document.getElementById('volRange');
+  let level = null, muted = false, gain = null, pausedByMute = false;
+  try {
+    const s = JSON.parse(localStorage.getItem('still-vol'));
+    if (s) { level = s.level; muted = s.muted; }
+  } catch (e) {}
+
+  function paint(){
+    box.classList.toggle('muted', muted || level === 0);
+    btn.setAttribute('aria-label', muted ? 'Unmute music' : 'Mute music');
+    range.value = level === null ? 1 : level;
+  }
+  function apply(){
+    const a = player.audio;
+    if (!a) return;
+    if (level === null) level = a.volume;
+    if (!gain && player.actx && player.analyser){
+      gain = player.actx.createGain();
+      player.analyser.disconnect();
+      player.analyser.connect(gain);
+      gain.connect(player.actx.destination);
+    }
+    const v = muted ? 0 : level;
+    if (gain){ gain.gain.value = v; a.volume = 1; }
+    else { a.volume = v; a.muted = muted; }
+    paint();
+  }
+  function save(){ try { localStorage.setItem('still-vol', JSON.stringify({ level, muted })); } catch (e) {} }
+
+  btn.addEventListener('click', () => {
+    if (player.mode === 'spotify'){
+      /* Spotify's embed has no volume setting, so mute pauses */
+      if (!player.ctrl) return;
+      if (player.playing){ player.ctrl.pause(); pausedByMute = true; muted = true; }
+      else { if (pausedByMute) player.ctrl.resume(); else player.ctrl.play(); pausedByMute = false; muted = false; }
+      paint();
+      return;
+    }
+    muted = !muted;
+    if (!muted && level === 0) level = 0.5;
+    apply(); save();
+  });
+  range.addEventListener('input', () => { level = Number(range.value); muted = false; apply(); save(); });
+
+  const wait = setInterval(() => {
+    if (!player.mode) return;
+    clearInterval(wait);
+    if (player.mode === 'spotify'){ box.classList.add('noslider'); muted = false; paint(); }
+    else apply();
+  }, 100);
+
+})();
 </script>
 
 </body></html>
