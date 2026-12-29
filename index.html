@@ -197,6 +197,7 @@
         <div class="name" id="name"></div>
         <div class="handle" id="handle"></div>
         <p class="bio" id="bio"></p>
+        <div class="links" id="homeLinks"></div>
       </div>
     </div>
     <div class="home-right">
@@ -371,6 +372,7 @@ function linkAnchor(s, row){
   return '<a class="' + (row ? 'linkrow' : '') + '" href="' + esc(href) + '" title="' + esc(s.name || '') + '"' + tgt + '>' + inner + '</a>';
 }
 function renderSocials(){
+  P('homeLinks').innerHTML = (cfg.socials || []).map(s => linkAnchor(s, false)).join('');
   P('linklist').innerHTML = (cfg.socials || []).map(s => linkAnchor(s, true)).join('');
 }
 function applyConfig(){
@@ -434,46 +436,59 @@ function applyBackground(){
   }
 }
 
-/* ---------------- music player (Spotify embed or direct audio) ---------------- */
+/* ---------------- music player ---------------- */
 const player = { mode:'', ctrl:null, audio:null, actx:null, analyser:null, freq:null, analyserDead:false,
-  playing:false, vizOn:false, pos:0, dur:0, dragging:false, wantAutoplay:false, armed:false };
+  playing:false, vizOn:false, pos:0, dur:0, stamp:0, dragging:false, seekLock:0, userPaused:false };
 const fmt = ms => { const t = Math.max(0, Math.floor(ms / 1000)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
-
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 function setPlayUI(on){
   player.playing = !!on;
   P('pPlay').classList.toggle('on', !!on);
-  if (on) hideHint();
+  P('player').classList.toggle('playing', !!on);
 }
 function setProgress(pos, dur){
-  const pct = Math.max(0, Math.min(100, dur ? pos / dur * 100 : 0)) + '%';
-  P('pCur').textContent = fmt(pos); P('pFill').style.width = pct; P('pThumb').style.left = pct;
+  const pct = clamp(dur ? pos / dur * 100 : 0, 0, 100) + '%';
+  P('pCur').textContent = fmt(pos); P('pDur').textContent = fmt(dur || 0);
+  P('pFill').style.width = pct; P('pThumb').style.left = pct;
 }
-function spotifyEmbedUrl(link){
-  const m = String(link || '').match(/^https?:\/\/(open\.)?spotify\.com(?:\/intl-[a-zA-Z-]+)?\/(track|album|playlist|episode|show|artist)\/([A-Za-z0-9]+)/i);
-  return m ? 'https://open.spotify.com/embed/' + m[2].toLowerCase() + '/' + m[3] : '';
+/* one clock drives the bar, so time, fill and thumb never drift apart */
+function frame(){
+  if (player.dur && !player.dragging){
+    let pos = player.pos;
+    if (player.audio) pos = player.audio.currentTime * 1000;
+    else if (player.vizOn) pos += Math.min(1500, performance.now() - player.stamp);
+    setProgress(Math.min(pos, player.dur), player.dur);
+  }
+  requestAnimationFrame(frame);
+}
+function position(){ return player.audio ? player.audio.currentTime * 1000 : player.pos; }
+function seekTo(ms){
+  if (!player.dur) return;
+  ms = clamp(ms, 0, player.dur);
+  player.pos = ms; player.stamp = performance.now();
+  if (player.audio) player.audio.currentTime = ms / 1000;
+  else if (player.ctrl){ player.seekLock = performance.now() + 1200; player.ctrl.seek(ms / 1000); }
+  setProgress(ms, player.dur);
+}
+function spotifyUri(link){
+  const m = String(link || '').match(/spotify\.com(?:\/intl-[a-zA-Z-]+)?\/(track|album|playlist|episode|show|artist)\/([A-Za-z0-9]+)/i);
+  return m ? 'spotify:' + m[1].toLowerCase() + ':' + m[2] : '';
 }
 function openSong(){ const m = cfg.music || {}; if (m.link) window.open(m.link, '_blank', 'noopener'); }
-function resumeCtx(){ if (player.actx && player.actx.state === 'suspended') player.actx.resume().catch(() => {}); }
-
-let hintTimer = null;
-function showHint(){
-  if (!cfg.music || cfg.music.autoplayHint === false) return;
-  clearTimeout(hintTimer);
-  hintTimer = setTimeout(() => { if (!player.playing) P('startHint').classList.add('show'); }, 1200);
-}
-function hideHint(){ clearTimeout(hintTimer); P('startHint').classList.remove('show'); }
-function armFirstInteraction(fn){
-  const evs = ['pointerdown','keydown','touchstart','wheel'];
-  const h = () => {
-    evs.forEach(e => window.removeEventListener(e, h, {capture:true}));
+function hint(text){ const el = P('startHint'); if (text) el.textContent = text; el.classList.toggle('show', !!text); }
+/* run fn on the first real gesture, ignoring taps on the player controls so they don't double toggle */
+function onFirstGesture(fn){
+  const evs = ['pointerup','keydown','touchend'];
+  const h = e => {
+    if (e.target.closest && e.target.closest('#player, #vol')) return;
+    evs.forEach(n => window.removeEventListener(n, h, true));
     fn();
   };
-  evs.forEach(e => window.addEventListener(e, h, {capture:true, passive:true}));
+  evs.forEach(n => window.addEventListener(n, h, true));
 }
 
-function initPlayer(){
-  const songs = P('songsWrap'), pl = P('player');
-  const m = cfg.music || {};
+async function initPlayer(){
+  const songs = P('songsWrap'), m = cfg.music || {};
   songs.style.display = 'none';
   if (m.show === false) return;
   P('pTitle').textContent = m.title || 'Loading…';
@@ -481,149 +496,122 @@ function initPlayer(){
   const cov = P('pCover');
   cov.onerror = () => { cov.style.visibility = 'hidden'; };
   if (m.cover) cov.src = m.cover;
-  if (m.link && !m.audio){
-    fetch('https://open.spotify.com/oembed?url=' + encodeURIComponent(m.link))
-      .then(r => r.json())
-      .then(j => {
-        if (!m.title && j.title) P('pTitle').textContent = j.title;
-        if (!m.cover && j.thumbnail_url) cov.src = j.thumbnail_url;
-      }).catch(() => { if (!m.title) P('pTitle').textContent = 'Spotify Track'; });
+  if (m.link) fetch('https://open.spotify.com/oembed?url=' + encodeURIComponent(m.link))
+    .then(r => r.json()).then(j => {
+      if (!m.title && j.title) P('pTitle').textContent = j.title;
+      if (!m.cover && j.thumbnail_url){ cov.style.visibility = ''; cov.src = j.thumbnail_url; }
+    }).catch(() => {});
+
+  let src = m.audio;
+  if (src && !/^(data|blob|https?):/i.test(src)){
+    try { if (!(await fetch(src, { method:'HEAD' })).ok) src = ''; } catch (e) { src = ''; }
   }
-  player.wantAutoplay = m.autoplay !== false;
-  if (m.audio){
-    player.mode = 'audio';
-    initAudioPlayer(m);
-    songs.style.display = 'flex'; pl.style.display = 'flex';
-  } else if (spotifyEmbedUrl(m.link)){
-    player.mode = 'spotify';
-    initSpotifyPlayer(m);
-    songs.style.display = 'flex'; pl.style.display = 'flex';
-  }
+  if (src){ player.mode = 'audio'; initAudioPlayer(m, src); }
+  else if (spotifyUri(m.link)){ player.mode = 'spotify'; initSpotifyPlayer(m); }
+  else return;
+  songs.style.display = 'flex';
+  P('player').style.display = 'flex';
+  initVolume();
+  frame();
 }
 
 function initSpotifyPlayer(m){
-  const p = spotifyEmbedUrl(m.link).split('/');
   P('pPlay').classList.add('loading');
   window.onSpotifyIframeApiReady = api => {
-    api.createController(P('embed-iframe'),
-      { uri: 'spotify:' + p[4] + ':' + p[5], width: '100%', height: '80' },
-      c => {
-        player.ctrl = c;
-        c.addListener('ready', () => {
-          P('pPlay').classList.remove('loading');
-          if (player.wantAutoplay && !player.armed){
-            player.armed = true;
-            try{ c.play(); }catch(e){}
-            setTimeout(() => {
-              if (!player.playing){
-                showHint();
-                armFirstInteraction(() => { try{ c.play(); }catch(e){} });
-              }
-            }, 1500);
-          }
-        });
-        c.addListener('playback_update', e => {
-          const d = (e && e.data) || {};
-          P('pPlay').classList.remove('loading');
-          setPlayUI(!d.isPaused);
-          player.vizOn = !d.isPaused && !d.isBuffering;
-          player.pos = d.position || 0;
-          if (d.duration > 0){
-            player.dur = d.duration;
-            P('pDur').textContent = fmt(d.duration);
-            if (!player.dragging) setProgress(d.position || 0, d.duration);
-          }
-        });
+    api.createController(P('embed-iframe'), { uri: spotifyUri(m.link), width:'100%', height:'80' }, c => {
+      player.ctrl = c;
+      let tried = false;
+      c.addListener('ready', () => {
+        P('pPlay').classList.remove('loading');
+        if (tried || m.autoplay === false) return;
+        tried = true;
+        c.play();
+        setTimeout(() => {
+          if (player.playing) return;
+          hint('Tap anywhere to play');
+          onFirstGesture(() => { if (!player.playing && !player.userPaused) c.play(); hint(''); });
+        }, 1500);
       });
+      c.addListener('playback_update', e => {
+        const d = (e && e.data) || {};
+        P('pPlay').classList.remove('loading');
+        setPlayUI(!d.isPaused);
+        player.vizOn = !d.isPaused && !d.isBuffering;
+        if (!d.isPaused) hint('');
+        if (d.duration > 0) player.dur = d.duration;
+        if (performance.now() > player.seekLock){ player.pos = d.position || 0; player.stamp = performance.now(); }
+        if (!player.dragging) setProgress(player.pos, player.dur);
+      });
+    });
   };
   const sp = document.createElement('script');
   sp.src = 'https://open.spotify.com/embed/iframe-api/v1'; sp.async = true;
   document.body.appendChild(sp);
 }
 
-function initAudioPlayer(m){
-  const audio = new Audio();
+function initAudioPlayer(m, src){
+  const audio = new Audio(src);
   player.audio = audio;
-  audio.src = m.audio;
-  audio.loop = !!m.loop;
-  audio.volume = Math.max(0, Math.min(1, typeof m.volume === 'number' ? m.volume : 1));
+  audio.loop = m.loop !== false;
   audio.preload = 'auto';
-  if (/^https?:/i.test(m.audio)) audio.crossOrigin = 'anonymous';
-  audio.addEventListener('play', () => { setPlayUI(true); player.vizOn = true; resumeCtx(); });
-  audio.addEventListener('pause', () => { setPlayUI(false); player.vizOn = false; });
-  audio.addEventListener('ended', () => { setPlayUI(false); player.vizOn = false; });
-  audio.addEventListener('loadedmetadata', () => {
-    player.dur = audio.duration * 1000;
-    P('pDur').textContent = fmt(player.dur);
+  audio.addEventListener('play', () => { setPlayUI(true); player.vizOn = true; });
+  ['pause','ended'].forEach(n => audio.addEventListener(n, () => { setPlayUI(false); player.vizOn = false; }));
+  audio.addEventListener('loadedmetadata', () => { player.dur = audio.duration * 1000; setProgress(0, player.dur); });
+}
+
+/* mute only ever changes the sound, never play/pause */
+function initVolume(){
+  const box = P('vol'), btn = P('volBtn'), range = P('volRange'), audio = player.audio;
+  if (!audio) return;   /* Spotify's embed has no volume control, so no mute button */
+  box.style.display = 'flex';
+  let level = typeof cfg.music.volume === 'number' ? clamp(cfg.music.volume, 0, 1) : 1;
+  let muted = false, blocked = false;
+  try { const s = JSON.parse(localStorage.getItem('still-vol')); if (s){ if (typeof s.level === 'number') level = clamp(s.level, 0, 1); muted = !!s.muted; } } catch (e) {}
+  const apply = () => {
+    audio.volume = level;
+    audio.muted = muted || blocked;
+    const off = audio.muted || level === 0;
+    box.classList.toggle('muted', off);
+    btn.setAttribute('aria-label', off ? 'Unmute music' : 'Mute music');
+    range.value = level;
+  };
+  const save = () => { try { localStorage.setItem('still-vol', JSON.stringify({ level, muted })); } catch (e) {} };
+  const unblock = () => { blocked = false; hint(''); apply(); };
+  btn.addEventListener('click', () => {
+    if (blocked){ muted = false; unblock(); }
+    else { muted = !(muted || level === 0); if (!muted && level === 0) level = 0.5; apply(); }
+    save();
   });
-  audio.addEventListener('timeupdate', () => {
-    player.pos = audio.currentTime * 1000;
-    if (!player.dragging) setProgress(player.pos, player.dur);
+  range.addEventListener('input', () => { level = Number(range.value); muted = false; unblock(); save(); });
+  apply();
+  if (cfg.music.autoplay === false) return;
+  audio.play().catch(() => {
+    /* browsers block sound before a tap: start silent, unmute on the first gesture */
+    blocked = true; apply();
+    audio.play().catch(() => {});
+    hint('Tap anywhere for sound');
+    onFirstGesture(() => { unblock(); if (audio.paused && !player.userPaused) audio.play().catch(() => {}); });
   });
-  audio.addEventListener('error', () => {
-    if (audio.crossOrigin){
-      audio.crossOrigin = null;
-      audio.src = m.audio;
-      audio.load();
-      return;
-    }
-    console.warn('[still] could not load music.audio:', m.audio);
-  });
-  try{
-    player.actx = new (window.AudioContext || window.webkitAudioContext)();
-    const src = player.actx.createMediaElementSource(audio);
-    player.analyser = player.actx.createAnalyser();
-    player.analyser.fftSize = 512;
-    player.analyser.smoothingTimeConstant = 0.8;
-    src.connect(player.analyser);
-    player.analyser.connect(player.actx.destination);
-    player.freq = new Uint8Array(player.analyser.frequencyBinCount);
-  }catch(e){ player.analyser = null; }
-  if (player.wantAutoplay){
-    resumeCtx();
-    const pr = audio.play();
-    if (pr && pr.catch) pr.catch(() => {
-      showHint();
-      armFirstInteraction(() => { resumeCtx(); audio.play().catch(() => {}); });
-    });
-  }
 }
 
 function initControls(){
   P('pPlay').addEventListener('click', () => {
-    if (player.mode === 'audio' && player.audio){
-      if (player.playing) player.audio.pause();
-      else { resumeCtx(); player.audio.play().catch(() => {}); }
-    } else if (player.ctrl){
-      player.ctrl.togglePlay();
-    } else openSong();
+    player.userPaused = player.playing;
+    if (player.audio){ player.playing ? player.audio.pause() : player.audio.play().catch(() => {}); }
+    else if (player.ctrl) player.ctrl.togglePlay();
+    else openSong();
   });
   const track = P('pTrack');
-  const ratioOf = e => { const r = track.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
+  const at = e => { const r = track.getBoundingClientRect(); return clamp((e.clientX - r.left) / r.width, 0, 1) * player.dur; };
   track.addEventListener('pointerdown', e => {
-    const canSeek = player.mode === 'audio' ? player.dur : (player.ctrl && player.dur);
-    if (!canSeek) return;
-    player.dragging = true; track.setPointerCapture(e.pointerId);
-    setProgress(ratioOf(e) * player.dur, player.dur);
+    if (!player.dur) return;
+    player.dragging = true; track.setPointerCapture(e.pointerId); setProgress(at(e), player.dur);
   });
-  track.addEventListener('pointermove', e => { if (player.dragging) setProgress(ratioOf(e) * player.dur, player.dur); });
-  track.addEventListener('pointerup', e => {
-    if (!player.dragging) return;
-    player.dragging = false;
-    const s = Math.floor(ratioOf(e) * player.dur / 1000);
-    if (player.mode === 'audio' && player.audio) player.audio.currentTime = s;
-    else if (player.ctrl) player.ctrl.seek(s);
-  });
+  track.addEventListener('pointermove', e => { if (player.dragging) setProgress(at(e), player.dur); });
+  track.addEventListener('pointerup', e => { if (player.dragging){ player.dragging = false; seekTo(at(e)); } });
   track.addEventListener('pointercancel', () => { player.dragging = false; });
-  const skip = d => () => {
-    if (player.mode === 'audio' && player.audio && player.dur){
-      player.audio.currentTime = Math.max(0, Math.min(player.dur / 1000, player.pos / 1000 + d));
-    } else if (player.ctrl && player.dur){
-      player.ctrl.seek(Math.max(0, Math.min(player.dur / 1000, player.pos / 1000 + d)));
-    } else openSong();
-  };
-  P('pPrev').addEventListener('click', skip(-10));
-  P('pNext').addEventListener('click', skip(10));
+  P('pPrev').addEventListener('click', () => seekTo(position() - 10000));
+  P('pNext').addEventListener('click', () => seekTo(position() + 10000));
 }
 
 /* ---------------- pages ---------------- */
@@ -958,6 +946,7 @@ fetch('config.json')
   .vol .x{display:none;} .vol.muted .x{display:block;} .vol.muted .w{display:none;}
   @media (hover:none){.vol input{width:96px;opacity:1;margin-right:10px;}}
   .vol.noslider input{display:none;}
+  #vol:not([style]){display:none;}
   @media (max-width:640px){.page{padding-top:68px;} .info .name{font-size:1.6rem;}}
 </style>
 
@@ -968,61 +957,27 @@ fetch('config.json')
   <input type="range" id="volRange" min="0" max="1" step="0.01" aria-label="Volume">
 </div>
 
-<script>
-(() => {
-  /* ---- volume and mute ---- */
-  const box = document.getElementById('vol'), btn = document.getElementById('volBtn'), range = document.getElementById('volRange');
-  let level = null, muted = false, gain = null, pausedByMute = false;
-  try {
-    const s = JSON.parse(localStorage.getItem('still-vol'));
-    if (s) { level = s.level; muted = s.muted; }
-  } catch (e) {}
 
-  function paint(){
-    box.classList.toggle('muted', muted || level === 0);
-    btn.setAttribute('aria-label', muted ? 'Unmute music' : 'Mute music');
-    range.value = level === null ? 1 : level;
-  }
-  function apply(){
-    const a = player.audio;
-    if (!a) return;
-    if (level === null) level = a.volume;
-    if (!gain && player.actx && player.analyser){
-      gain = player.actx.createGain();
-      player.analyser.disconnect();
-      player.analyser.connect(gain);
-      gain.connect(player.actx.destination);
-    }
-    const v = muted ? 0 : level;
-    if (gain){ gain.gain.value = v; a.volume = 1; }
-    else { a.volume = v; a.muted = muted; }
-    paint();
-  }
-  function save(){ try { localStorage.setItem('still-vol', JSON.stringify({ level, muted })); } catch (e) {} }
 
-  btn.addEventListener('click', () => {
-    if (player.mode === 'spotify'){
-      /* Spotify's embed has no volume setting, so mute pauses */
-      if (!player.ctrl) return;
-      if (player.playing){ player.ctrl.pause(); pausedByMute = true; muted = true; }
-      else { if (pausedByMute) player.ctrl.resume(); else player.ctrl.play(); pausedByMute = false; muted = false; }
-      paint();
-      return;
-    }
-    muted = !muted;
-    if (!muted && level === 0) level = 0.5;
-    apply(); save();
-  });
-  range.addEventListener('input', () => { level = Number(range.value); muted = false; apply(); save(); });
-
-  const wait = setInterval(() => {
-    if (!player.mode) return;
-    clearInterval(wait);
-    if (player.mode === 'spotify'){ box.classList.add('noslider'); muted = false; paint(); }
-    else apply();
-  }, 100);
-
-})();
-</script>
-
+<style>
+  /* polish on the original look */
+  .bg,.bgvid{filter:brightness(.78);}
+  .card{background:rgba(12,10,9,.42);border-color:rgba(255,255,255,.1);
+    -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);text-shadow:none;}
+  .home-grid{align-items:stretch;}
+  .home-grid > .content.card{padding:28px;}
+  .home-right{justify-content:flex-end;}
+  .info .name{font-size:2.6rem;line-height:1.05;}
+  .links{justify-content:flex-start;gap:8px;margin-top:22px;}
+  .links a{border-radius:8px;background:rgba(255,255,255,.07);border-color:transparent;transition:background .15s,color .15s;}
+  .links a:hover{background:var(--fg);color:#16120f;}
+  .card.songs{padding:16px;}
+  .pcover{width:96px;height:96px;}
+  .pfill,.pthumb{background:var(--accent);}
+  .ptrack .pthumb{opacity:0;transition:opacity .15s;}
+  .ptrack:hover .pthumb{opacity:1;}
+  @media (hover:none){.ptrack .pthumb{opacity:1;}}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:3px;}
+  @media (max-width:640px){ .info .name{font-size:2rem;} .pcover{width:76px;height:76px;} }
+</style>
 </body></html>
